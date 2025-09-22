@@ -1,20 +1,22 @@
 ﻿param(
   [Parameter(Mandatory=$true)]
-  [string]$SourceRoot,          # 例如: E:\Projects
+  [string]$SourceRoot,
   [Parameter(Mandatory=$true)]
-  [string]$DestRoot,            # 例如: F:\Projects
-  [string]$ListFile = "",       # 每行一個專案資料夾名；空白就自動掃描 SourceRoot 的第一層資料夾
+  [string]$DestRoot,
+  [string]$ListFile = "",
   [string]$Checkpoint = "C:\_migration_logs\completed.csv",
   [string]$LogsDir = "C:\_migration_logs\projects",
   [string]$MasterLog = "C:\_migration_logs\master.log",
-  [string]$WorkerPath = ""      # 預設會用與本檔同資料夾的 worker.ps1
+  [string]$WorkerPath = ""      # 預設同資料夾的 worker.ps1
 )
 
 # ---------- 初始化 ----------
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path (Split-Path $Checkpoint) | Out-Null
 New-Item -ItemType Directory -Force -Path $LogsDir | Out-Null
-New-Item -ItemType File -Force -Path $MasterLog | Out-Null
+if (-not (Test-Path $MasterLog)) {
+  New-Item -ItemType File -Force -Path $MasterLog | Out-Null
+}
 
 if (-not $WorkerPath -or -not (Test-Path $WorkerPath)) {
   $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -43,7 +45,9 @@ if (Test-Path $Checkpoint) {
 # 取得要搬的專案清單
 $list = @()
 if ($ListFile -and (Test-Path $ListFile)) {
-  $list = Get-Content -LiteralPath $ListFile | Where-Object { $_ -and $_.Trim().Length -gt 0 -and -not $_.Trim().StartsWith("#") } | ForEach-Object { $_.Trim() }
+  $list = Get-Content -LiteralPath $ListFile |
+          Where-Object { $_ -and $_.Trim().Length -gt 0 -and -not $_.Trim().StartsWith("#") } |
+          ForEach-Object { $_.Trim() }
 } else {
   if (-not (Test-Path $SourceRoot)) {
     Write-Host "來源根目錄不存在：$SourceRoot" -ForegroundColor Red
@@ -60,7 +64,6 @@ if ($list.Count -eq 0) {
 # ---------- 主迴圈 ----------
 $summary = [System.Collections.Generic.List[string]]::new()
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-
 $done = 0; $skip = 0; $fail = 0
 
 foreach ($proj in $list) {
@@ -68,7 +71,7 @@ foreach ($proj in $list) {
   $dst = Join-Path $DestRoot $proj
   $projLog = Join-Path $LogsDir ($proj + ".log")
 
-  # 若已完成（狀態 Done 或 Skip），就跳過（失敗的允許重試）
+  # 若已完成（狀態 Done 或 Skip），就跳過（失敗允許重試）
   if ($completedMap.ContainsKey($proj)) {
     $last = $completedMap[$proj]
     if ($last.Status -in @("Done","Skip")) {
@@ -82,15 +85,13 @@ foreach ($proj in $list) {
   Write-Host ">> 開始處理：$proj" -ForegroundColor Cyan
   $startTick = Get-Date
 
-  # 呼叫 worker
-  $psi = @{
-    FilePath = "powershell.exe"
-    ArgumentList = @("-NoProfile","-ExecutionPolicy","Bypass","-File",$WorkerPath,"-Source",$src,"-Dest",$dst,"-Log",$projLog)
-    Wait = $true
-    NoNewWindow = $true
-  }
-  $p = Start-Process @psi
-  $exit = $LASTEXITCODE
+  # 呼叫 worker（把命令列寫進 master log 方便對照）
+  $args = @("-NoProfile","-ExecutionPolicy","Bypass","-File",$WorkerPath,"-Source",$src,"-Dest",$dst,"-Log",$projLog)
+  $now = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+  ("[{0}] Invoke worker: powershell.exe {1}" -f $now, ($args -join ' ')) | Add-Content -Path $MasterLog -Encoding utf8
+
+  $p = Start-Process -FilePath "powershell.exe" -ArgumentList $args -Wait -NoNewWindow -PassThru
+  $exit = $p.ExitCode   # << 關鍵改這裡
 
   $status = "Fail"
   $note = ""
