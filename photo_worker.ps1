@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)]
   [string]$Source,                       # 月份資料夾（例：D:\Photos\2024-07）
   [Parameter(Mandatory = $true)]
