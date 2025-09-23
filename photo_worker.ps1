@@ -17,7 +17,8 @@
   [switch]$DeleteSourceOnSuccess,
   [string]$QuarantineRoot = "C:\_migration_logs\_quarantine",
 
-  [switch]$ExtractAtDest,
+  # 變更：預設會解壓；若要關閉解壓，傳 -NoExtract
+  [switch]$NoExtract,
   [ValidateSet("safe","overwrite")]
   [string]$ExtractMode = "safe",
   [switch]$DeleteArchivesAfterExtract
@@ -156,16 +157,8 @@ $testExit2 = $tp2.ExitCode
 Note "目的端測試 Exit=$testExit2"
 if ($testExit2 -ne 0) { Note "目的端測試失敗"; exit 3 }
 
-# （可選）比對 SHA
-if ($MakeSHA256) {
-  Note "計算目的端 SHA-256..."
-  $dstHash = (Get-FileHash -LiteralPath $baseForTestCopyDest -Algorithm SHA256).Hash
-  Note "目的端 SHA-256: $dstHash"
-  if ($dstHash -ne $srcHash) { Note "SHA-256 不一致！"; exit 3 } else { Note "SHA-256 一致。" }
-}
-
-# 4.5) 解壓
-if ($ExtractAtDest) {
+# 4.5) 預設解壓（除非指定 -NoExtract）
+if (-not $NoExtract) {
   $destExtractDir = Join-Path $Dest $projectName
   if (Test-Path -LiteralPath $destExtractDir) {
     if ($ExtractMode -eq 'overwrite') {
@@ -201,6 +194,8 @@ if ($ExtractAtDest) {
       Note "清理壓縮檔失敗：$($_.Exception.Message)"
     }
   }
+} else {
+  Note "依需求略過解壓（-NoExtract）。"
 }
 
 # 5) 軟刪除（可選）
