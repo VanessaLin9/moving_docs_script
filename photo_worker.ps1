@@ -47,7 +47,6 @@ if (-not (Test-Path -LiteralPath $Dest)) { New-Item -ItemType Directory -Force -
 
 # 路徑與檔名
 $projectName   = Split-Path $Source -Leaf
-# === 修正這裡：不用三元，改 if/else ===
 if ($ArchiveType -eq 'zip') { $ext = 'zip' } else { $ext = '7z' }
 $archiveName   = "$projectName.$ext"
 $srcArchiveDir = Split-Path $Source -Parent
@@ -60,28 +59,39 @@ if (Test-Path -LiteralPath $dstArchive) { $ts = Get-Date -Format "yyyyMMdd_HHmms
 
 # 排除/切片參數
 $excludeArgs = @(); foreach ($pat in $Exclude) { $excludeArgs += @('-x!' + $pat) }
-$splitArgs = @(); if ($SplitSize -and $SplitSize.Trim().Length -gt 0) { $splitArgs = @("-v$SplitSize") }
+$splitArgs   = @(); if ($SplitSize -and $SplitSize.Trim().Length -gt 0) { $splitArgs = @("-v$SplitSize") }
 
-# 1) 壓縮（以來源為工作目錄；非 solid 較適合媒體）
-# === 修正這裡：不用三元，改 if/else ===
-if ($ArchiveType -eq 'zip') { $fmt = 'zip' } else { $fmt = '7z' }
+# 1) 壓縮
 Note "開始壓縮：$Source → $srcArchive (type=$ArchiveType, mx=$CompressionLevel, split=$SplitSize)"
 $startZip = Get-Date
-$zipArgs = @('a',"-t$fmt","-mx=$CompressionLevel",'-mmt=on','-ms=off') + $splitArgs + @($srcArchive,'.') + $excludeArgs
+
+if ($ArchiveType -eq 'zip') {
+  $fmt    = 'zip'
+  $zipArgs = @('a', "-t$fmt", "-mx=$CompressionLevel", '-mm=Copy', '-mmt=on') + `
+            $splitArgs + @($srcArchive, '.') + $excludeArgs
+} else {
+  $fmt    = '7z'
+  $zipArgs = @('a', "-t$fmt", "-mx=$CompressionLevel", '-mmt=on', '-ms=off') + `
+            $splitArgs + @($srcArchive, '.') + $excludeArgs
+}
+
 $zp = Start-Process -FilePath $SevenZipPath -ArgumentList $zipArgs -WorkingDirectory $Source -Wait -NoNewWindow -PassThru
 $zipExit = $zp.ExitCode
 Note "壓縮結束，Exit=$zipExit，耗時：$((Get-Date)-$startZip)"
 if ($zipExit -ne 0) { Note "壓縮失敗"; exit 2 }
 
-# 若有切片，定位第一片做後續測試/複製
-$baseForTestCopy = $srcArchive
+# 定義測試與複製的基準檔
+$baseForTestCopy     = $srcArchive
 $baseForTestCopyDest = $dstArchive
 if ($SplitSize) {
-  if ($ArchiveType -eq "zip") {
-    if (Test-Path "$($srcArchive).001") { $baseForTestCopy = "$($srcArchive).001"; $baseForTestCopyDest = "$($dstArchive).001" }
+  if ($ArchiveType -eq 'zip') {
+    if (Test-Path ($srcArchive + '.001')) {
+      $baseForTestCopy     = $srcArchive + '.001'
+      $baseForTestCopyDest = $dstArchive + '.001'
+    }
   } else {
-    $baseForTestCopy      = "$($srcArchive).001"
-    $baseForTestCopyDest  = "$($dstArchive).001"
+    $baseForTestCopy     = $srcArchive + '.001'
+    $baseForTestCopyDest = $dstArchive + '.001'
   }
 }
 
@@ -99,21 +109,44 @@ $testExit1 = $tp.ExitCode
 Note "來源端測試 Exit=$testExit1"
 if ($testExit1 -ne 0) { Note "來源端測試失敗"; exit 2 }
 
-# 3) 複製（/Z 續傳，顯式 robocopy 路徑）
+# 3) 複製
 Note "開始複製壓縮檔至目的地：$baseForTestCopyDest"
-$Robo  = Join-Path $env:SystemRoot "System32\robocopy.exe"
-$rcArgs = @((Split-Path $baseForTestCopy), $Dest, (Split-Path $baseForTestCopy -Leaf), '/Z','/R:2','/W:5','/NP','/NFL','/NDL','/TEE',"/LOG+:$Log")
-Note ("Robocopy cmd: `"{0}`" {1}" -f $Robo, ($rcArgs -join ' '))
-$rp = Start-Process -FilePath $Robo -ArgumentList $rcArgs -Wait -NoNewWindow -PassThru
-$rcExit = $rp.ExitCode
-Note "Robocopy Exit=$rcExit"
+$Robo = Join-Path $env:SystemRoot "System32\robocopy.exe"
 
-if (-not (Test-Path -LiteralPath $baseForTestCopyDest)) { Note "複製後目標檔不存在：$baseForTestCopyDest"; exit 3 }
-$srcLen = (Get-Item -LiteralPath $baseForTestCopy).Length
-$dstLen = (Get-Item -LiteralPath $baseForTestCopyDest).Length
-if ($rcExit -ge 8 -or $srcLen -ne $dstLen) {
-  Note "複製檢查失敗：Exit=$rcExit，大小 src=$srcLen / dst=$dstLen"
-  exit 3
+if ($SplitSize) {
+  $pattern = "$archiveName.*"
+  $rcArgs = @(
+    (Split-Path $srcArchive),
+    $Dest,
+    $pattern,
+    '/Z','/R:2','/W:5','/NP','/NFL','/NDL','/TEE',
+    ('/LOG+:"{0}"' -f $Log)
+  )
+  Note ("Robocopy cmd: `"{0}`" {1}" -f $Robo, ($rcArgs -join ' '))
+  $rp = Start-Process -FilePath $Robo -ArgumentList $rcArgs -Wait -NoNewWindow -PassThru
+  $rcExit = $rp.ExitCode
+  Note "Robocopy Exit=$rcExit"
+
+  if (-not (Test-Path -LiteralPath $baseForTestCopyDest)) { Note "複製後第一片不存在：$baseForTestCopyDest"; exit 3 }
+} else {
+  $rcArgs = @(
+    (Split-Path $baseForTestCopy),
+    $Dest,
+    (Split-Path $baseForTestCopy -Leaf),
+    '/Z','/R:2','/W:5','/NP','/NFL','/NDL','/TEE',
+    ('/LOG+:"{0}"' -f $Log)
+  )
+  Note ("Robocopy cmd: `"{0}`" {1}" -f $Robo, ($rcArgs -join ' '))
+  $rp = Start-Process -FilePath $Robo -ArgumentList $rcArgs -Wait -NoNewWindow -PassThru
+  $rcExit = $rp.ExitCode
+  Note "Robocopy Exit=$rcExit"
+
+  if (-not (Test-Path -LiteralPath $baseForTestCopyDest)) { Note "複製後目標檔不存在：$baseForTestCopyDest"; exit 3 }
+  $srcLen = (Get-Item -LiteralPath $baseForTestCopy).Length
+  $dstLen = (Get-Item -LiteralPath $baseForTestCopyDest).Length
+  if ($rcExit -ge 8 -or $srcLen -ne $dstLen) {
+    Note "複製檢查失敗：Exit=$rcExit，大小 src=$srcLen / dst=$dstLen"; exit 3
+  }
 }
 
 # 4) 測試（目的端）
@@ -131,7 +164,7 @@ if ($MakeSHA256) {
   if ($dstHash -ne $srcHash) { Note "SHA-256 不一致！"; exit 3 } else { Note "SHA-256 一致。" }
 }
 
-# 4.5) 目的地自動解壓
+# 4.5) 解壓
 if ($ExtractAtDest) {
   $destExtractDir = Join-Path $Dest $projectName
   if (Test-Path -LiteralPath $destExtractDir) {
@@ -158,7 +191,6 @@ if ($ExtractAtDest) {
     try {
       Note "解壓成功，清理目的地壓縮檔…"
       if ($SplitSize) {
-        # 刪除同名所有分片
         $base = [System.IO.Path]::GetFileName($archiveName)
         Get-ChildItem -LiteralPath $Dest -Filter "$base.*" | Remove-Item -Force -ErrorAction SilentlyContinue
       } else {
