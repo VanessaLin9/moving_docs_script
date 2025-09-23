@@ -1,27 +1,26 @@
 param(
   [Parameter(Mandatory = $true)]
-  [string]$Source,                       # 月份資料夾（例：D:\Photos\2024-07）
+  [string]$Source,                       
   [Parameter(Mandatory = $true)]
-  [string]$Dest,                         # 備份根目錄（例：H:\Backup\Photos）→ 會產生檔案/解壓到 H:\Backup\Photos\2024-07
+  [string]$Dest,                         
   [Parameter(Mandatory = $true)]
   [string]$Log,
 
   [string]$SevenZipPath = "C:\Program Files\7-Zip\7z.exe",
   [ValidateSet("7z","zip")]
-  [string]$ArchiveType = "zip",          # 媒體建議 zip
+  [string]$ArchiveType = "zip",
   [ValidateSet("0","1","3","5","7","9")]
-  [string]$CompressionLevel = "0",       # 0=不壓縮（存儲）
-  [string]$SplitSize = "",               # 例: "8g" / "4096m"；空字串=不分割
+  [string]$CompressionLevel = "0",
+  [string]$SplitSize = "",
   [string[]]$Exclude = @("Thumbs.db",".DS_Store",".Spotlight-V100\*",".Trashes\*","*.lrdata\*"),
   [switch]$MakeSHA256,
   [switch]$DeleteSourceOnSuccess,
   [string]$QuarantineRoot = "C:\_migration_logs\_quarantine",
 
-  # ⬇️ 新增
-  [switch]$ExtractAtDest,                # 複製並驗證後，在目的地自動解壓
+  [switch]$ExtractAtDest,
   [ValidateSet("safe","overwrite")]
-  [string]$ExtractMode = "safe",         # safe：若目標夾已存在就加時間戳；overwrite：覆蓋同名檔（慎用）
-  [switch]$DeleteArchivesAfterExtract    # 解壓成功後清除目的地壓縮檔（含分割片）
+  [string]$ExtractMode = "safe",
+  [switch]$DeleteArchivesAfterExtract
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,7 +47,8 @@ if (-not (Test-Path -LiteralPath $Dest)) { New-Item -ItemType Directory -Force -
 
 # 路徑與檔名
 $projectName   = Split-Path $Source -Leaf
-$ext           = ($ArchiveType -eq "zip") ? "zip" : "7z"
+# === 修正這裡：不用三元，改 if/else ===
+if ($ArchiveType -eq 'zip') { $ext = 'zip' } else { $ext = '7z' }
 $archiveName   = "$projectName.$ext"
 $srcArchiveDir = Split-Path $Source -Parent
 $srcArchive    = Join-Path $srcArchiveDir $archiveName
@@ -63,9 +63,10 @@ $excludeArgs = @(); foreach ($pat in $Exclude) { $excludeArgs += @('-x!' + $pat)
 $splitArgs = @(); if ($SplitSize -and $SplitSize.Trim().Length -gt 0) { $splitArgs = @("-v$SplitSize") }
 
 # 1) 壓縮（以來源為工作目錄；非 solid 較適合媒體）
+# === 修正這裡：不用三元，改 if/else ===
+if ($ArchiveType -eq 'zip') { $fmt = 'zip' } else { $fmt = '7z' }
 Note "開始壓縮：$Source → $srcArchive (type=$ArchiveType, mx=$CompressionLevel, split=$SplitSize)"
 $startZip = Get-Date
-$fmt = ($ArchiveType -eq "zip") ? "zip" : "7z"
 $zipArgs = @('a',"-t$fmt","-mx=$CompressionLevel",'-mmt=on','-ms=off') + $splitArgs + @($srcArchive,'.') + $excludeArgs
 $zp = Start-Process -FilePath $SevenZipPath -ArgumentList $zipArgs -WorkingDirectory $Source -Wait -NoNewWindow -PassThru
 $zipExit = $zp.ExitCode
@@ -130,9 +131,8 @@ if ($MakeSHA256) {
   if ($dstHash -ne $srcHash) { Note "SHA-256 不一致！"; exit 3 } else { Note "SHA-256 一致。" }
 }
 
-# 4.5) ⬇️ 新增：目的地自動解壓（含分割檔）
+# 4.5) 目的地自動解壓
 if ($ExtractAtDest) {
-  # 解到 Dest\<專案資料夾>；若已存在：
   $destExtractDir = Join-Path $Dest $projectName
   if (Test-Path -LiteralPath $destExtractDir) {
     if ($ExtractMode -eq 'overwrite') {
@@ -145,11 +145,9 @@ if ($ExtractAtDest) {
   }
   New-Item -ItemType Directory -Force -Path $destExtractDir | Out-Null
 
-  # 取得「要解的第一片」：與上面測試/複製一致
   $archiveToExtract = $baseForTestCopyDest
-  # 解壓；zip/7z 分割都用 'x'，7-Zip 會自動找齊同資料夾分片
   $extractArgs = @('x', $archiveToExtract, "-o$destExtractDir")
-  if ($ExtractMode -eq 'overwrite') { $extractArgs += @('-y') }  # 自動覆蓋
+  if ($ExtractMode -eq 'overwrite') { $extractArgs += @('-y') }
   Note ("開始解壓到：{0}" -f $destExtractDir)
   $xp = Start-Process -FilePath $SevenZipPath -ArgumentList $extractArgs -Wait -NoNewWindow -PassThru
   $xExit = $xp.ExitCode
@@ -161,8 +159,8 @@ if ($ExtractAtDest) {
       Note "解壓成功，清理目的地壓縮檔…"
       if ($SplitSize) {
         # 刪除同名所有分片
-        $pattern = if ($ArchiveType -eq 'zip') { "$archiveName.*" } else { "$archiveName.*" }  # .zip.001 / .7z.001 ...
-        Get-ChildItem -LiteralPath $Dest -Filter $pattern | Remove-Item -Force -ErrorAction SilentlyContinue
+        $base = [System.IO.Path]::GetFileName($archiveName)
+        Get-ChildItem -LiteralPath $Dest -Filter "$base.*" | Remove-Item -Force -ErrorAction SilentlyContinue
       } else {
         Remove-Item -LiteralPath (Join-Path $Dest $archiveName) -Force -ErrorAction SilentlyContinue
       }
